@@ -1,0 +1,80 @@
+name: tienda-brujula
+
+x-servicio: &servicio
+  image: ${COMPOSE_PROJECT_NAME}-servicios:${VERSION:-1.0}
+  build:
+    context: .
+    target: servicios
+    args:
+      VERSION: ${VERSION:-1.0}
+  restart: unless-stopped
+  mem_limit: 256m
+
+x-salud: &salud
+  interval: 15s
+  timeout: 3s
+  retries: 3
+  start_period: 30s
+  start_interval: 1s
+
+services:
+  web:
+    image: ${COMPOSE_PROJECT_NAME}-web:${VERSION:-1.0}
+    build:
+      context: .
+      target: web
+      args:
+        VERSION: ${VERSION:-1.0}
+    # Solo se abre desde este ordenador.
+    ports: ["127.0.0.1:${PUERTO:-8080}:80"]
+    depends_on:
+      api: { condition: service_healthy }
+      correo: { condition: service_healthy }
+    restart: unless-stopped
+    mem_limit: 64m
+    healthcheck: { test: [CMD, wget, -qO/dev/null, "http://127.0.0.1/"], <<: *salud }
+
+  api:
+    <<: *servicio
+    environment:
+      BASE_DE_DATOS: postgres://brujula:${CLAVE_BASE:-solo-para-practicar}@base:5432/brujula
+      PASARELA_URL: http://pasarela:3001
+      PASARELA_CLAVE: ${PASARELA_CLAVE:-solo-para-practicar}
+      CORREO_URL: http://correo:3002
+      PERMITIR_REINICIO: ${PERMITIR_REINICIO:-si}
+    depends_on:
+      base: { condition: service_healthy }
+      pasarela: { condition: service_healthy }
+      correo: { condition: service_healthy }
+    healthcheck: { test: [CMD, wget, -qO/dev/null, "http://127.0.0.1:3000/api/salud"], <<: *salud }
+
+  pasarela:
+    <<: *servicio
+    command: [node, pasarela.mjs]
+    environment:
+      PASARELA_CLAVE: ${PASARELA_CLAVE:-solo-para-practicar}
+    healthcheck: { test: [CMD, wget, -qO/dev/null, "http://127.0.0.1:3001/salud"], <<: *salud }
+
+  correo:
+    <<: *servicio
+    command: [node, correo.mjs]
+    healthcheck: { test: [CMD, wget, -qO/dev/null, "http://127.0.0.1:3002/correo/salud"], <<: *salud }
+
+  base:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: brujula
+      POSTGRES_PASSWORD: ${CLAVE_BASE:-solo-para-practicar}
+      POSTGRES_DB: brujula
+      TZ: Europe/Madrid
+    # Para mirar los datos con un programa como DBeaver, solo desde este ordenador.
+    ports: ["127.0.0.1:${PUERTO_BASE:-15432}:5432"]
+    volumes: ["datos:/var/lib/postgresql"]
+    restart: unless-stopped
+    mem_limit: 256m
+    healthcheck: { test: [CMD, pg_isready, -U, brujula, -h, 127.0.0.1], <<: *salud }
+
+volumes:
+  # Cada versión guarda lo suyo: al cambiar de una a otra no se mezclan los datos.
+  datos:
+    name: ${COMPOSE_PROJECT_NAME}-datos-${VERSION:-1.0}
